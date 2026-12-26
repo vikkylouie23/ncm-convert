@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     private var server: LocalHTTPServer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenus()
         do {
             let resourceRoot = try bundledWebRoot()
             let server = LocalHTTPServer(
@@ -17,25 +18,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
             let port = try server.start()
             self.server = server
 
+            let origin = "http://127.0.0.1:\(port)"
             let config = WKWebViewConfiguration()
+            config.userContentController.addUserScript(WKUserScript(
+                source: "if (location.origin === '\(origin)') window.isNativeDesktop = true;",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
             let webView = WKWebView(frame: .zero, configuration: config)
             webView.uiDelegate = self
-            webView.setValue(false, forKey: "drawsBackground")
 
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1280, height: 900),
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
-            window.minSize = NSSize(width: 1024, height: 720)
+            window.isReleasedWhenClosed = false
+            window.contentMinSize = NSSize(width: 520, height: 400)
             window.title = "NCM 本地转换工具"
             window.center()
+            window.setFrameAutosaveName("MainWindow")
             window.contentView = webView
             window.makeKeyAndOrderFront(nil)
             self.window = window
 
-            let url = URL(string: "http://127.0.0.1:\(port)/index.html")!
+            let url = URL(string: "\(origin)/index.html")!
             webView.load(URLRequest(url: url))
         } catch {
             let alert = NSAlert()
@@ -46,8 +54,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         server?.stop()
+    }
+
+    private func installMenus() {
+        let bar = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let item = NSMenuItem()
+            let menu = NSMenu(title: title)
+            bar.addItem(item)
+            item.submenu = menu
+            return menu
+        }
+
+        let appMenu = submenu("NCM Local Converter")
+        appMenu.addItem(withTitle: "关于 NCM Local Converter", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "退出 NCM Local Converter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let edit = submenu("编辑")
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let windows = submenu("窗口")
+        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        NSApp.mainMenu = bar
+        NSApp.windowsMenu = windows
     }
 
     private func saveFile(data: Data, suggestedFilename: String) -> LocalHTTPServer.SaveResult {

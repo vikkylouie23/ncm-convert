@@ -8,8 +8,13 @@ const clearButton = document.querySelector("#clear-button");
 const resultsContainer = document.querySelector("#results");
 const statusText = document.querySelector("#status-text");
 const progressText = document.querySelector("#progress-text");
-const summaryText = document.querySelector("#summary-text");
+const progress = document.querySelector("#progress");
+const workspace = document.querySelector(".workspace");
 const resultsCount = document.querySelector("#results-count");
+const discardDialog = document.querySelector("#discard-dialog");
+const isDesktop = window.isNativeDesktop === true;
+fileInput.tabIndex = -1;
+fileInput.setAttribute("aria-hidden", "true");
 
 const appState = {
   total: 0,
@@ -17,6 +22,7 @@ const appState = {
   succeeded: 0,
   entries: [],
   processing: false,
+  saving: false,
 };
 
 let decryptLoadPromise = null;
@@ -57,29 +63,49 @@ async function ensureDecryptReady() {
 
 function updateToolbarState() {
   const hasEntries = appState.entries.length > 0;
-  const isBusy = appState.processing;
+  const rows = resultsContainer.childElementCount;
+  const isBusy = appState.processing || appState.saving;
+  workspace.classList.toggle("is-empty", rows === 0 && !isBusy);
   pickFilesButton.disabled = isBusy;
   fileInput.disabled = isBusy;
   downloadAllButton.disabled = !hasEntries || isBusy;
   zipButton.disabled = !hasEntries || isBusy;
-  clearButton.disabled = !hasEntries || isBusy;
-  resultsCount.textContent = `${appState.entries.length} 个文件`;
+  clearButton.disabled = !rows || isBusy;
+  resultsContainer.disabled = isBusy;
+  resultsCount.textContent = `${rows} 个文件`;
 }
 
-function updateStatus(message) {
+function updateStatus(message, isError = false) {
   statusText.textContent = message;
-  progressText.textContent = `${appState.processed} / ${appState.total}`;
-  if (appState.total === 0) {
-    summaryText.textContent = "还没有转换结果";
+  statusText.classList.toggle("error-text", isError);
+  progress.hidden = !appState.processing;
+  if (appState.processing) {
+    progress.max = appState.total || 1;
+    progress.value = appState.processed;
+    progressText.textContent = `${appState.processed} / ${appState.total}`;
     return;
   }
+  const successes = appState.entries.length;
+  const failures = resultsContainer.childElementCount - successes;
+  progressText.textContent = failures ? `成功 ${successes} · 失败 ${failures}` : "";
+}
 
-  const failed = appState.processed - appState.succeeded;
-  const pending = appState.total - appState.processed;
-  summaryText.textContent =
-    failed > 0 || pending > 0
-      ? `成功 ${appState.succeeded} 个，失败 ${failed} 个，剩余 ${pending} 个`
-      : `已成功转换 ${appState.succeeded} 个文件`;
+function confirmDiscard(action) {
+  const count = appState.entries.filter((entry) => !entry.saved).length;
+  if (!count) return Promise.resolve(true);
+
+  discardDialog.querySelector("h2").textContent = `${action}？`;
+  const reminder = isDesktop
+    ? `还有 ${count} 个结果未保存。`
+    : "请确认需要的文件已下载完成。";
+  discardDialog.querySelector("p").textContent =
+    `${reminder}继续会移除当前列表，不会删除磁盘上的文件。`;
+  discardDialog.querySelector("#confirm-discard").textContent = action;
+  discardDialog.returnValue = "cancel";
+  return new Promise((resolve) => {
+    discardDialog.addEventListener("close", () => resolve(discardDialog.returnValue === "discard"), { once: true });
+    discardDialog.showModal();
+  });
 }
 
 function escapeHtml(value) {
@@ -92,6 +118,11 @@ function escapeHtml(value) {
 }
 
 function releaseEntry(entry) {
+  const audio = entry.node.querySelector("audio");
+  if (currentPreview === audio) currentPreview = null;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
   if (entry.blobUrl) {
     URL.revokeObjectURL(entry.blobUrl);
   }
@@ -100,101 +131,69 @@ function releaseEntry(entry) {
   }
 }
 
-function removeEntry(id) {
-  const index = appState.entries.findIndex((entry) => entry.id === id);
-  if (index === -1) return;
-
-  const [entry] = appState.entries.splice(index, 1);
-  releaseEntry(entry);
-  const node = document.querySelector(`[data-entry-id="${id}"]`);
-  node?.remove();
-  updateToolbarState();
-
-  if (appState.entries.length === 0 && appState.total === 0) {
-    updateStatus("等待选择文件");
-  } else {
-    summaryText.textContent = `当前保留 ${appState.entries.length} 个结果`;
+function removeRow(node) {
+  const index = appState.entries.findIndex((entry) => entry.node === node);
+  if (index !== -1) {
+    const [entry] = appState.entries.splice(index, 1);
+    releaseEntry(entry);
   }
+  node.remove();
+  if (!resultsContainer.childElementCount) return clearEntries();
+  updateToolbarState();
+  updateStatus("已从列表移除");
 }
 
-function clearEntries({ resetProgress } = { resetProgress: true }) {
+function clearEntries() {
   appState.entries.forEach(releaseEntry);
   appState.entries = [];
-  resultsContainer.innerHTML = "";
-
-  if (resetProgress) {
-    appState.total = 0;
-    appState.processed = 0;
-    appState.succeeded = 0;
-    updateStatus("等待选择文件");
-  }
-
+  resultsContainer.replaceChildren();
+  appState.total = 0;
+  appState.processed = 0;
+  appState.succeeded = 0;
+  updateStatus("");
   updateToolbarState();
-}
-
-async function tryNativeSave(blob, fileName) {
-  try {
-    const response = await fetch(`/__save__?filename=${encodeURIComponent(fileName)}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/octet-stream",
-      },
-      body: blob,
-    });
-
-    if (response.status === 404) {
-      return "unsupported";
-    }
-
-    const payload = await response
-      .json()
-      .catch(() => ({ status: response.ok ? "saved" : "error" }));
-
-    if (payload.status === "saved") {
-      return "saved";
-    }
-
-    if (payload.status === "cancelled") {
-      return "cancelled";
-    }
-
-    throw new Error(payload.message || "保存失败。");
-  } catch (error) {
-    if (error instanceof TypeError) {
-      return "unsupported";
-    }
-
-    throw error;
-  }
-}
-
-function triggerBrowserDownload(blobUrl, fileName) {
-  const anchor = document.createElement("a");
-  anchor.href = blobUrl;
-  anchor.download = fileName;
-  anchor.click();
+  if (!appState.processing) pickFilesButton.focus();
 }
 
 async function saveBlob(blob, fileName, blobUrl) {
-  const nativeResult = await tryNativeSave(blob, fileName);
-  if (nativeResult === "saved" || nativeResult === "cancelled") {
-    return nativeResult;
+  if (!isDesktop) {
+    const anchor = document.createElement("a");
+    anchor.href = blobUrl;
+    anchor.download = fileName;
+    anchor.click();
+    return "requested";
   }
 
-  triggerBrowserDownload(blobUrl, fileName);
-  return "saved";
+  if (blob.size > 512 * 1024 * 1024) throw new Error("文件超过 512 MB，请分批保存。");
+  const response = await fetch(`/__save__?filename=${encodeURIComponent(fileName)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: blob,
+    redirect: "error",
+  });
+  if (response.status === 413) throw new Error("文件超过 512 MB，请分批保存。");
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !["saved", "cancelled"].includes(payload?.status)) {
+    throw new Error(payload?.message || "未收到保存确认，请重试。");
+  }
+  return payload.status;
 }
 
-function reportActionError(actionLabel, error) {
-  console.error(`${actionLabel} failed`, error);
-  updateStatus(`${actionLabel}失败`);
-  window.alert(
-    error instanceof Error ? `${actionLabel}失败：${error.message}` : `${actionLabel}失败`,
-  );
+async function runSave(action) {
+  if (appState.saving || appState.processing || !appState.entries.length) return;
+  appState.saving = true;
+  updateToolbarState();
+  try {
+    await action();
+  } catch (error) {
+    updateStatus(`保存失败：${error.message || error}`, true);
+  } finally {
+    appState.saving = false;
+    updateToolbarState();
+  }
 }
 
 function renderEntry(result, sourceFile) {
-  const entryId = crypto.randomUUID();
   const blobUrl = URL.createObjectURL(result.blob);
   const pictureUrl = result.picture || "";
   const fileName = `${result.rawFilename}.${result.ext}`;
@@ -211,57 +210,44 @@ function renderEntry(result, sourceFile) {
 
   const article = document.createElement("article");
   article.className = "result-card";
-  article.dataset.entryId = entryId;
 
   article.innerHTML = `
     <div class="cover-wrap">
       ${
         pictureUrl
-          ? `<img class="cover" src="${escapedPictureUrl}" alt="${escapedTitle}" loading="lazy" />`
-          : `<div class="cover cover-fallback">NO COVER</div>`
+          ? `<img class="cover" src="${escapedPictureUrl}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+          : `<div class="cover cover-fallback" aria-hidden="true">&#9835;</div>`
       }
     </div>
     <div class="result-main">
       <div class="meta-row">
         <div>
           <h3>${escapedTitle}</h3>
-          <p>${escapedArtist}</p>
-          <p class="album-line">${escapedAlbum}</p>
+          <p>${escapedArtist} · ${escapedAlbum}</p>
         </div>
         <span class="format-pill">${escapedExt}</span>
       </div>
-      <audio controls preload="none" src="${escapedBlobUrl}"></audio>
+      <audio controls preload="none" src="${escapedBlobUrl}" aria-label="试听 ${escapedTitle}"></audio>
       <div class="result-actions">
-        <button class="inline-button" type="button" data-download-id="${entryId}">下载文件</button>
-        <button class="inline-button inline-button-muted" type="button" data-remove-id="${entryId}">移除</button>
+        <p class="file-line">${escapedFileName}</p>
+        <button type="button" data-save>${isDesktop ? "保存文件" : "下载文件"}</button>
+        <button class="quiet" type="button" data-remove>移除</button>
       </div>
-      <p class="file-line">${escapedFileName}</p>
     </div>
   `;
 
   const entry = {
-    id: entryId,
+    node: article,
+    saved: false,
     fileName,
     blob: result.blob,
     blobUrl,
     pictureUrl,
   };
 
-  article
-    .querySelector(`[data-download-id="${entryId}"]`)
-    ?.addEventListener("click", async () => {
-      try {
-        await saveBlob(entry.blob, entry.fileName, entry.blobUrl);
-      } catch (error) {
-        reportActionError("下载文件", error);
-      }
-    });
-
-  article
-    .querySelector(`[data-remove-id="${entryId}"]`)
-    ?.addEventListener("click", () => removeEntry(entryId));
-
-  resultsContainer.prepend(article);
+  article.querySelector("[data-save]").addEventListener("click", () => runSave(() => saveEntries([entry])));
+  article.querySelector("[data-remove]").addEventListener("click", () => removeRow(article));
+  resultsContainer.append(article);
   appState.entries.push(entry);
 
   updateToolbarState();
@@ -277,33 +263,30 @@ function renderError(file, error) {
   article.className = "result-card result-card-error";
   article.innerHTML = `
     <div class="cover-wrap">
-      <div class="cover cover-fallback">FAILED</div>
+      <div class="cover cover-fallback" aria-hidden="true">!</div>
     </div>
     <div class="result-main">
       <div class="meta-row">
-        <div>
-          <h3>${escapedFileName}</h3>
-          <p>转换失败</p>
-        </div>
-        <span class="format-pill format-pill-error">ERROR</span>
+        <h3>${escapedFileName}</h3>
+        <button class="quiet" type="button">移除</button>
       </div>
-      <p class="error-text">${escapedMessage}</p>
+      <p class="error-text">处理失败：${escapedMessage}</p>
     </div>
   `;
-  resultsContainer.prepend(article);
+  article.querySelector("button").addEventListener("click", () => removeRow(article));
+  resultsContainer.append(article);
+  updateToolbarState();
 }
 
 async function handleFiles(files) {
-  if (appState.processing) return;
+  if (appState.processing || appState.saving) return;
+  if (!(await confirmDiscard("替换列表"))) return;
 
   appState.processing = true;
-  updateToolbarState();
-  clearEntries({ resetProgress: true });
-
+  clearEntries();
   appState.total = files.length;
-  appState.processed = 0;
-  appState.succeeded = 0;
-  updateStatus("正在加载解密引擎");
+  updateStatus("正在准备");
+  let finalMessage;
 
   try {
     await ensureDecryptReady();
@@ -323,74 +306,73 @@ async function handleFiles(files) {
       }
     }
 
-    if (appState.succeeded === appState.total) {
-      updateStatus("全部转换完成");
-    } else {
-      updateStatus("转换完成，存在失败项");
-    }
+    finalMessage = appState.succeeded === appState.total
+      ? "转换完成，请保存需要的文件"
+      : appState.succeeded ? "部分文件未能处理" : "没有可保存的结果";
   } catch (error) {
-    appState.processed = appState.total;
-    updateStatus("解密引擎加载失败");
-    renderError(
-      { name: "decrypt.js" },
-      error instanceof Error ? error : new Error(String(error)),
-    );
+    finalMessage = "无法开始处理";
+    for (const file of files) renderError(file, error);
   } finally {
     appState.processing = false;
+    updateStatus(finalMessage, appState.succeeded !== appState.total);
     updateToolbarState();
   }
 }
 
+function markSaved(entry) {
+  entry.saved = true;
+  entry.node.querySelector("[data-save]").textContent = "已保存 · 另存为";
+}
+
+async function saveEntries(entries) {
+  let completed = 0;
+  for (const entry of entries) {
+    updateStatus(`正在保存 ${completed + 1} / ${entries.length}`);
+    const result = await saveBlob(entry.blob, entry.fileName, entry.blobUrl);
+    if (result === "cancelled") {
+      updateStatus(completed ? `已取消，本次已保存 ${completed} 个文件` : "已取消保存");
+      return;
+    }
+    if (result === "saved") markSaved(entry);
+    completed += 1;
+  }
+  updateStatus(isDesktop ? `已保存 ${completed} 个文件` : `已请求下载 ${completed} 个文件`);
+}
+
 async function downloadZip() {
-  if (!appState.entries.length) return;
+  updateStatus("正在打包 ZIP");
+  const { default: JSZip } = await import("jszip");
+  const zip = new JSZip();
+  for (const entry of appState.entries) {
+    zip.file(entry.fileName, entry.blob, { compression: "STORE" });
+  }
 
-  zipButton.disabled = true;
-  zipButton.textContent = "正在生成 ZIP...";
-
+  const content = await zip.generateAsync({
+    type: "blob",
+    compression: "STORE",
+    streamFiles: true,
+  });
+  const blobUrl = URL.createObjectURL(content);
   try {
-    const { default: JSZip } = await import("jszip");
-    const zip = new JSZip();
-    for (const entry of appState.entries) {
-      zip.file(entry.fileName, entry.blob, { compression: "STORE" });
-    }
-
-    const content = await zip.generateAsync({
-      type: "blob",
-      compression: "STORE",
-      streamFiles: true,
-    });
-    const blobUrl = URL.createObjectURL(content);
-    try {
-      await saveBlob(content, "ncm-local-results.zip", blobUrl);
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-    }
-  } catch (error) {
-    reportActionError("生成 ZIP", error);
+    const result = await saveBlob(content, "ncm-local-results.zip", blobUrl);
+    if (result === "cancelled") return updateStatus("已取消保存 ZIP");
+    if (result === "saved") appState.entries.forEach(markSaved);
+    updateStatus(isDesktop ? "已保存 ZIP" : "已请求下载 ZIP");
   } finally {
-    zipButton.disabled = false;
-    zipButton.textContent = "生成 ZIP";
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
   }
 }
 
-async function downloadAll() {
-  downloadAllButton.disabled = true;
-  downloadAllButton.textContent = "正在下载...";
-
-  try {
-    for (const entry of appState.entries) {
-      const result = await saveBlob(entry.blob, entry.fileName, entry.blobUrl);
-      if (result === "cancelled") {
-        break;
-      }
-    }
-  } catch (error) {
-    reportActionError("下载全部", error);
-  } finally {
-    downloadAllButton.disabled = false;
-    downloadAllButton.textContent = "下载全部";
+let currentPreview;
+resultsContainer.addEventListener("play", (event) => {
+  if (currentPreview !== event.target) {
+    currentPreview?.pause();
+    currentPreview = event.target;
   }
-}
+}, true);
+resultsContainer.addEventListener("pause", (event) => {
+  if (currentPreview === event.target) currentPreview = null;
+}, true);
 
 fileInput.addEventListener("change", async (event) => {
   const files = Array.from(event.target.files || []);
@@ -404,12 +386,10 @@ pickFilesButton.addEventListener("click", () => {
   fileInput.click();
 });
 
-downloadAllButton.addEventListener("click", downloadAll);
-zipButton.addEventListener("click", downloadZip);
-clearButton.addEventListener("click", () => {
-  clearEntries({ resetProgress: true });
-  fileInput.value = "";
+downloadAllButton.addEventListener("click", () => runSave(() => saveEntries(appState.entries)));
+zipButton.addEventListener("click", () => runSave(downloadZip));
+clearButton.addEventListener("click", async () => {
+  if (await confirmDiscard("清空列表")) clearEntries();
 });
 
 updateToolbarState();
-updateStatus("等待选择文件");

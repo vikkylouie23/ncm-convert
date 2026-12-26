@@ -10,62 +10,69 @@
     <script type="module" src="/src/main.js"></script>
   </head>
   <body>
-    <div class="page-shell">
-      <header class="hero">
-        <h1>NCM 本地转换工具</h1>
-        <div class="hero-actions">
+    <main class="workspace is-empty">
+      <header class="toolbar">
+        <div class="welcome">
+          <div class="artwork" aria-hidden="true">
+            <div class="vinyl"></div>
+            <div class="sleeve">
+              <svg viewBox="0 0 140 140" fill="none">
+                <circle cx="87" cy="51" r="28" fill="#fff1bd"/>
+                <path d="M0 53 Q50 105 140 61 V140 H0Z" fill="#e96523"/>
+                <path d="M0 110 C46 106 74 61 140 80 V140 H0Z" fill="#ae3918"/>
+                <path d="M0 99 Q69 74 140 133 V140 H0Z" fill="#562422"/>
+                <path d="M14 14v13m5-16v19m5-15v11m5-8v5" stroke="#562422" stroke-width="2.8" stroke-linecap="round"/>
+              </svg>
+            </div>
+          </div>
+          <h1>NCM 本地转换工具</h1>
+          <p>一次可选多个文件，输出保留原音频格式。</p>
+        </div>
+        <div class="list-heading">
+          <h1>文件列表</h1>
+          <span id="results-count"></span>
+        </div>
+        <div class="actions">
           <button id="pick-files-button" class="primary-button" type="button">
-            选择文件开始转换
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h17l-3 8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>
+            </svg>
+            选择文件
           </button>
           <input id="file-input" class="sr-only-file-input" type="file" multiple accept=".ncm,.uc,.kwm,.xm,.wav,.mp3,.flac,.m4a,.ogg,.tm0,.tm3,.qmc3,.qmc2,.qmc0,.qmcflac,.qmcogg,.tkm,.bkcmp3,.bkcm4a,.bkcflac,.bkcwav,.bkcape,.bkcogg,.bkcwma,.mggl,.mflac,.mflac0,.mgg,.mgg1,.mgg0,.666c6163,.6d7033,.6f6767,.6d3461,.776176,.tm2,.tm6,.cache,.vpr,.kgm,.kgma" />
-          <button id="download-all-button" class="secondary-button" disabled>
-            下载全部
+          <button id="download-all-button" type="button" disabled>
+            逐个保存
           </button>
-          <button id="zip-button" class="secondary-button" disabled>
-            生成 ZIP
+          <button id="zip-button" type="button" disabled>
+            保存 ZIP
           </button>
-          <button id="clear-button" class="ghost-button" disabled>
-            清空结果
+          <button id="clear-button" class="quiet" type="button" disabled>
+            清空
           </button>
         </div>
       </header>
 
-      <main class="content-grid">
-        <section class="panel status-panel">
-          <div class="status-row">
-            <span>当前状态</span>
-            <strong id="status-text">等待选择文件</strong>
-          </div>
-          <div class="status-row">
-            <span>进度</span>
-            <strong id="progress-text">0 / 0</strong>
-          </div>
-          <div class="status-row">
-            <span>结果</span>
-            <strong id="summary-text">还没有转换结果</strong>
-          </div>
-          <div class="notice">
-            为了避免内存占用过高，建议分批处理大文件或大量文件。KGM/VPR 所需的
-            `kgm.mask` 已本地化。
-          </div>
-        </section>
-
-        <section class="panel tips-panel">
-          <h2>说明</h2>
-          <ul>
-            <li>核心解密逻辑沿用站点的浏览器本地处理方式。</li>
-            <li>结果格式取决于原始音频，未强制二次转码为 MP3。</li>
-            <li>封面图如果来自远程链接，首次写入元数据时可能仍需联网获取。</li>
-          </ul>
-        </section>
-      </main>
-
-      <section class="results-header">
-        <h2>转换结果</h2>
-        <span id="results-count">0 个文件</span>
+      <section class="status" role="status" aria-atomic="true">
+        <strong id="status-text"></strong>
+        <span id="progress-text"></span>
+        <progress id="progress" aria-label="处理进度" hidden></progress>
       </section>
-
-      <section id="results" class="results-list"></section>
-    </div>
+      <fieldset id="results" aria-label="文件列表"></fieldset>
+      <details>
+        <summary>使用说明</summary>
+        <p>选择文件后自动开始。输出可能是 MP3、FLAC 等，取决于原始格式。部分封面可能需要联网获取。</p>
+        <p>“逐个保存”会依次选择保存位置。大文件建议分批处理。关闭窗口会退出桌面应用，请先保存需要的结果。</p>
+      </details>
+    </main>
+    <dialog id="discard-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-message">
+      <form method="dialog">
+        <h2 id="dialog-title"></h2>
+        <p id="dialog-message"></p>
+        <div class="actions">
+          <button value="cancel" autofocus>取消</button>
+          <button value="discard" id="confirm-discard"></button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>
